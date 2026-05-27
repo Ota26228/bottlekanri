@@ -4,10 +4,11 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   getShopBottles, registerBottle, updateBottle, deleteBottle,
-  staffLogout, getPendingBottles, approveBottle,
+  staffLogout, getPendingBottles, approveBottle, analyzeBottleImage,
 } from "@/lib/api";
 import { getStaffToken, getStaffShop, clearStaffSession } from "@/lib/auth";
 import type { Bottle as ApiBottle, PendingBottleItem } from "@/lib/types";
+import { useRef } from "react";
 
 type BottleState = "ok" | "warn" | "expired";
 
@@ -64,6 +65,9 @@ export default function DashboardPage() {
   const [formLiquor, setFormLiquor] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [shopName, setShopName] = useState("BAR");
+  const [approveForm, setApproveForm] = useState<{ id: number; drinkName: string; remaining: number } | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const keepMonths = getKeepMonths();
   const newExpires = formatDate(addMonthsDate(keepMonths));
@@ -125,13 +129,45 @@ export default function DashboardPage() {
     setDeleteId(null);
   };
 
-  const handleApprove = async (id: number) => {
+  const handleAnalyzeImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !approveForm) return;
+    const token = getStaffToken();
+    if (!token) return;
+    setAnalyzing(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve((reader.result as string).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const res = await analyzeBottleImage(token, base64, file.type);
+      setApproveForm(prev => prev ? {
+        ...prev,
+        drinkName: res.name ?? prev.drinkName,
+        remaining: res.remaining_percent ?? prev.remaining,
+      } : prev);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "画像解析に失敗しました");
+    }
+    setAnalyzing(false);
+    if (e.target) e.target.value = "";
+  };
+
+  const handleApproveSubmit = async () => {
+    if (!approveForm) return;
     const token = getStaffToken();
     if (!token) return;
     try {
-      const bottle = await approveBottle(token, id);
+      const bottle = await approveBottle(token, approveForm.id, {
+        drink_name: approveForm.drinkName,
+        remaining_percent: approveForm.remaining,
+        expires_days: keepMonths * 30,
+      });
       setBottles(prev => [toUiBottle(bottle), ...prev]);
-      setPending(prev => prev.filter(p => p.id !== id));
+      setPending(prev => prev.filter(p => p.id !== approveForm.id));
+      setApproveForm(null);
       setUpdated("申請を承認しました");
       setTimeout(() => setUpdated(null), 2500);
     } catch (e) {
@@ -274,6 +310,63 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {/* 承認フォームダイアログ */}
+      {approveForm && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+          <div style={{ background: "var(--bg-elev)", border: "1px solid var(--line-2)", borderRadius: 24, padding: 28, width: "100%", maxWidth: 360 }}>
+            <div style={{ textAlign: "center", marginBottom: 20 }}>
+              <div style={{ fontSize: 28, marginBottom: 8 }}>🍾</div>
+              <h2 className="serif" style={{ fontSize: 20, marginBottom: 4 }}>申請を承認する</h2>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                  <label style={labelStyle}>酒名</label>
+                  <button
+                    onClick={() => cameraInputRef.current?.click()}
+                    disabled={analyzing}
+                    style={{ fontSize: 12, color: "var(--gold)", background: "none", border: "none", cursor: "pointer" }}
+                  >
+                    {analyzing ? "解析中…" : "📷 写真から読み取る"}
+                  </button>
+                </div>
+                <input
+                  value={approveForm.drinkName}
+                  onChange={e => setApproveForm(f => f ? { ...f, drinkName: e.target.value } : f)}
+                  placeholder="例: Yamazaki 12年"
+                  style={inputStyle}
+                />
+                <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={handleAnalyzeImage} />
+              </div>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                  <label style={{ ...labelStyle, marginBottom: 0 }}>残量</label>
+                  <span style={{ fontSize: 20, fontWeight: 700 }}>{approveForm.remaining}%</span>
+                </div>
+                <input
+                  type="range" min={0} max={100} step={5}
+                  value={approveForm.remaining}
+                  onChange={e => setApproveForm(f => f ? { ...f, remaining: parseInt(e.target.value) } : f)}
+                  style={{ width: "100%", accentColor: "var(--gold)" }}
+                />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+                <button
+                  onClick={handleApproveSubmit}
+                  disabled={!approveForm.drinkName.trim()}
+                  style={{ width: "100%", height: 52, borderRadius: 14, background: "linear-gradient(180deg,#F7B344,#E0941A)", color: "#1a1208", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", opacity: !approveForm.drinkName.trim() ? 0.5 : 1 }}
+                >
+                  ✓ 承認する
+                </button>
+                <button onClick={() => setApproveForm(null)} style={{ width: "100%", height: 52, borderRadius: 14, background: "transparent", color: "var(--cream-dim)", border: "1px solid var(--line)", fontSize: 15, fontWeight: 600, cursor: "pointer" }}>
+                  キャンセル
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 更新完了トースト */}
       {updated && (
         <div style={{ position: "fixed", top: 24, left: "50%", transform: "translateX(-50%)", background: "var(--success)", color: "#0a1a0f", borderRadius: 99, padding: "10px 20px", fontWeight: 700, fontSize: 14, zIndex: 100, boxShadow: "0 4px 20px rgba(74,200,148,0.4)", whiteSpace: "nowrap" }}>
@@ -366,7 +459,10 @@ export default function DashboardPage() {
                         <div style={{ fontSize: 12, color: "var(--muted)" }}>{timeStr}</div>
                       </div>
                       <div style={{ display: "flex", gap: 8 }}>
-                        <button onClick={() => handleApprove(p.id)} style={{ flex: 1, height: 44, borderRadius: 12, background: "linear-gradient(180deg,#F7B344,#E0941A)", color: "#1a1208", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
+                        <button
+                          onClick={() => setApproveForm({ id: p.id, drinkName: "", remaining: 80 })}
+                          style={{ flex: 1, height: 44, borderRadius: 12, background: "linear-gradient(180deg,#F7B344,#E0941A)", color: "#1a1208", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer" }}
+                        >
                           ✓ 承認する
                         </button>
                         <button onClick={() => handleReject(p.id)} style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(255,159,170,0.08)", color: "var(--error)", border: "1px solid rgba(255,159,170,0.3)", fontSize: 18, cursor: "pointer" }}>

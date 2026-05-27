@@ -14,6 +14,7 @@ export type MyBottleItem = {
   shop_name: string;
   drink_name: string | null;
   remaining_percent: number;
+  status: string;
   kept_at: string | null;
   expires_at: string | null;
 };
@@ -120,21 +121,36 @@ export function getPendingBottles(token: string) {
   });
 }
 
-export function approveBottle(token: string, id: number) {
+export function approveBottle(
+  token: string,
+  id: number,
+  data: { drink_name: string; remaining_percent: number; expires_days?: number }
+) {
   return request<Bottle>(`/v1/staff/bottles/${id}/approve`, {
     method: "POST",
     headers: authHeader(token),
+    body: JSON.stringify(data),
   });
 }
 
-export function requestBottleKeep(
-  token: string,
-  data: { shop_id: number; drink_name: string; remaining_percent: number }
-) {
+export function requestBottleKeep(token: string, data: { shop_id: number }) {
   return fetch(`${API_URL}/v1/customer/bottles/request`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeader(token) },
     body: JSON.stringify(data),
+  });
+}
+
+export type AnalyzeImageResponse = {
+  name: string | null;
+  remaining_percent: number | null;
+};
+
+export function analyzeBottleImage(token: string, image: string, mediaType: string) {
+  return request<AnalyzeImageResponse>("/v1/staff/bottles/analyze-image", {
+    method: "POST",
+    headers: authHeader(token),
+    body: JSON.stringify({ image, media_type: mediaType }),
   });
 }
 
