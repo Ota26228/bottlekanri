@@ -3,6 +3,8 @@ import type {
   AuthResponse,
   Customer,
   Bottle,
+  Drink,
+  PendingBottleItem,
   RegisterBottleInput,
   UpdateBottleInput,
 } from "./types";
@@ -38,6 +40,31 @@ async function request<T>(
 
 function authHeader(token: string) {
   return { Authorization: `Bearer ${token}` };
+}
+
+// ─── ショップ・お酒 ────────────────────────────────────────
+
+export function listShops() {
+  return request<import("./types").Shop[]>("/v1/shops");
+}
+
+export function listShopDrinks(shopId: number) {
+  return request<Drink[]>(`/v1/shops/${shopId}/drinks`);
+}
+
+export function addDrink(token: string, name: string) {
+  return request<Drink>("/v1/staff/drinks", {
+    method: "POST",
+    headers: authHeader(token),
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function deleteDrink(token: string, id: number) {
+  return fetch(`${API_URL}/v1/staff/drinks/${id}`, {
+    method: "DELETE",
+    headers: authHeader(token),
+  });
 }
 
 // ─── スタッフ認証 ──────────────────────────────────────────
@@ -76,6 +103,37 @@ export function updateBottle(token: string, id: number, data: UpdateBottleInput)
   return request<Bottle>(`/v1/staff/bottles/${id}`, {
     method: "PATCH",
     headers: authHeader(token),
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteBottle(token: string, id: number) {
+  return fetch(`${API_URL}/v1/staff/bottles/${id}`, {
+    method: "DELETE",
+    headers: authHeader(token),
+  });
+}
+
+export function getPendingBottles(token: string) {
+  return request<PendingBottleItem[]>("/v1/staff/bottles/pending", {
+    headers: authHeader(token),
+  });
+}
+
+export function approveBottle(token: string, id: number) {
+  return request<Bottle>(`/v1/staff/bottles/${id}/approve`, {
+    method: "POST",
+    headers: authHeader(token),
+  });
+}
+
+export function requestBottleKeep(
+  token: string,
+  data: { shop_id: number; drink_name: string; remaining_percent: number }
+) {
+  return fetch(`${API_URL}/v1/customer/bottles/request`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeader(token) },
     body: JSON.stringify(data),
   });
 }
@@ -168,22 +226,3 @@ export async function passkeyLoginFinish(sessionId: string, credential: unknown)
   });
 }
 
-// ─── AI画像解析 ────────────────────────────────────────────
-
-export type AnalyzeImageResponse = {
-  name:        string | null;
-  brand:       string | null;
-  spirit_type: string | null;
-};
-
-export function analyzeBottleImage(
-  token: string,
-  image: string,
-  mediaType: string
-) {
-  return request<AnalyzeImageResponse>("/v1/staff/bottles/analyze-image", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ image, media_type: mediaType }),
-  });
-}

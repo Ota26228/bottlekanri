@@ -1,10 +1,13 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { getShopBottles, registerBottle, updateBottle, staffLogout, analyzeBottleImage } from "@/lib/api";
+import {
+  getShopBottles, registerBottle, updateBottle, deleteBottle,
+  staffLogout, getPendingBottles, approveBottle,
+} from "@/lib/api";
 import { getStaffToken, getStaffShop, clearStaffSession } from "@/lib/auth";
-import type { Bottle as ApiBottle } from "@/lib/types";
+import type { Bottle as ApiBottle, PendingBottleItem } from "@/lib/types";
 
 type BottleState = "ok" | "warn" | "expired";
 
@@ -46,11 +49,11 @@ function getKeepMonths(): number {
   return parseInt(localStorage.getItem("keepMonths") ?? "3");
 }
 
-
 export default function DashboardPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<"register" | "bottles">("register");
+  const [tab, setTab] = useState<"register" | "bottles" | "pending">("register");
   const [bottles, setBottles] = useState<Bottle[]>([]);
+  const [pending, setPending] = useState<PendingBottleItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<number | null>(null);
@@ -60,9 +63,7 @@ export default function DashboardPage() {
   const [formName, setFormName] = useState("");
   const [formLiquor, setFormLiquor] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
   const [shopName, setShopName] = useState("BAR");
-  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const keepMonths = getKeepMonths();
   const newExpires = formatDate(addMonthsDate(keepMonths));
@@ -72,11 +73,20 @@ export default function DashboardPage() {
     const shop = getStaffShop();
     if (!token) { router.push("/admin"); return; }
     if (shop) setShopName(shop.name);
-    getShopBottles(token)
-      .then(data => setBottles(data.map(toUiBottle)))
+    Promise.all([
+      getShopBottles(token).then(data => setBottles(data.map(toUiBottle))),
+      getPendingBottles(token).then(data => setPending(data)),
+    ])
       .catch(() => { clearStaffSession(); router.push("/admin"); })
       .finally(() => setLoading(false));
   }, [router]);
+
+  const refreshPending = async () => {
+    const token = getStaffToken();
+    if (!token) return;
+    const data = await getPendingBottles(token).catch(() => [] as PendingBottleItem[]);
+    setPending(data);
+  };
 
   const handleLogout = async () => {
     const token = getStaffToken();
@@ -107,33 +117,37 @@ export default function DashboardPage() {
     setConfirmId(null);
   };
 
-  const handleDeleteExecute = () => {
+  const handleDeleteExecute = async () => {
     if (deleteId === null) return;
+    const token = getStaffToken();
+    if (token) await deleteBottle(token, deleteId).catch(() => {});
     setBottles(prev => prev.filter(b => b.id !== deleteId));
     setDeleteId(null);
   };
 
-  const handleAnalyzeImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleApprove = async (id: number) => {
     const token = getStaffToken();
     if (!token) return;
-    setAnalyzing(true);
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve((reader.result as string).split(",")[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const res = await analyzeBottleImage(token, base64, file.type);
-      if (res.name) setFormLiquor(res.name);
-      else if (res.brand) setFormLiquor(res.brand);
+      const bottle = await approveBottle(token, id);
+      setBottles(prev => [toUiBottle(bottle), ...prev]);
+      setPending(prev => prev.filter(p => p.id !== id));
+      setUpdated("申請を承認しました");
+      setTimeout(() => setUpdated(null), 2500);
     } catch (e) {
-      alert(e instanceof Error ? e.message : "画像解析に失敗しました");
+      alert(e instanceof Error ? e.message : "承認に失敗しました");
     }
-    setAnalyzing(false);
-    if (e.target) e.target.value = "";
+  };
+
+  const handleReject = async (id: number) => {
+    const token = getStaffToken();
+    if (!token) return;
+    try {
+      await deleteBottle(token, id);
+      setPending(prev => prev.filter(p => p.id !== id));
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "却下に失敗しました");
+    }
   };
 
   const handleRegisterConfirm = async () => {
@@ -263,7 +277,7 @@ export default function DashboardPage() {
       {/* 更新完了トースト */}
       {updated && (
         <div style={{ position: "fixed", top: 24, left: "50%", transform: "translateX(-50%)", background: "var(--success)", color: "#0a1a0f", borderRadius: 99, padding: "10px 20px", fontWeight: 700, fontSize: 14, zIndex: 100, boxShadow: "0 4px 20px rgba(74,200,148,0.4)", whiteSpace: "nowrap" }}>
-          ✓ {updated}の期限を更新しました
+          ✓ {updated}
         </div>
       )}
 
@@ -281,9 +295,16 @@ export default function DashboardPage() {
 
       {/* タブ */}
       <div style={{ display: "flex", margin: "0 24px 24px", background: "var(--bg-elev)", borderRadius: 12, padding: 4, gap: 4 }}>
-        {(["register", "bottles"] as const).map(t => (
-          <button key={t} onClick={() => setTab(t)} style={{ flex: 1, height: 40, borderRadius: 10, border: "none", background: tab === t ? "var(--bg-soft)" : "transparent", color: tab === t ? "var(--cream)" : "var(--muted)", fontWeight: 600, fontSize: 14, cursor: "pointer" }}>
-            {t === "register" ? "新規登録" : `ボトル一覧 ${bottles.length}`}
+        {(["register", "bottles", "pending"] as const).map(t => (
+          <button key={t} onClick={() => { setTab(t); if (t === "pending") refreshPending(); }} style={{ flex: 1, height: 40, borderRadius: 10, border: "none", background: tab === t ? "var(--bg-soft)" : "transparent", color: tab === t ? "var(--cream)" : "var(--muted)", fontWeight: 600, fontSize: 13, cursor: "pointer", position: "relative" }}>
+            {t === "register" ? "新規登録" : t === "bottles" ? `一覧 ${bottles.length}` : (
+              <>
+                申請
+                {pending.length > 0 && (
+                  <span style={{ position: "absolute", top: 6, right: 6, width: 8, height: 8, borderRadius: 99, background: "var(--error)" }} />
+                )}
+              </>
+            )}
           </button>
         ))}
       </div>
@@ -296,14 +317,8 @@ export default function DashboardPage() {
               <input value={formName} onChange={e => setFormName(e.target.value)} placeholder="例: 山田 太郎" style={inputStyle} />
             </div>
             <div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                <label style={{ ...labelStyle, marginBottom: 0 }}>酒名 *</label>
-                <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={analyzing} style={{ fontSize: 12, color: "var(--gold)", background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}>
-                  {analyzing ? "解析中…" : "📷 AIで読み取る"}
-                </button>
-              </div>
+              <label style={labelStyle}>酒名 *</label>
               <input value={formLiquor} onChange={e => setFormLiquor(e.target.value)} placeholder="例: Yamazaki 12年" style={inputStyle} />
-              <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={handleAnalyzeImage} />
             </div>
             <div style={{ display: "flex", gap: 12 }}>
               <div style={{ flex: 1 }}>
@@ -323,6 +338,47 @@ export default function DashboardPage() {
               登録内容を確認する →
             </button>
           </div>
+        ) : tab === "pending" ? (
+          <>
+            {loading ? (
+              <div style={{ textAlign: "center", padding: "40px 0", color: "var(--muted)" }}>読み込み中…</div>
+            ) : pending.length === 0 ? (
+              <div style={{ textAlign: "center", padding: "60px 0", color: "var(--muted)", fontSize: 14 }}>
+                <div style={{ fontSize: 32, marginBottom: 12 }}>📭</div>
+                新しい申請はありません
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {pending.map(p => {
+                  const requestedAt = p.requested_at ? new Date(p.requested_at) : null;
+                  const timeStr = requestedAt
+                    ? `${String(requestedAt.getHours()).padStart(2, "0")}:${String(requestedAt.getMinutes()).padStart(2, "0")}`
+                    : "—";
+                  return (
+                    <div key={p.id} style={{ background: "var(--bg-elev)", border: "1px solid rgba(126,184,247,0.3)", borderRadius: 16, padding: "16px 16px 12px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 2 }}>{p.drink_name ?? "不明"}</div>
+                          <div style={{ fontSize: 13, color: "var(--cream-dim)" }}>
+                            {p.display_name ?? "匿名のお客様"} · 残量 {p.remaining_percent}%
+                          </div>
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--muted)" }}>{timeStr}</div>
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button onClick={() => handleApprove(p.id)} style={{ flex: 1, height: 44, borderRadius: 12, background: "linear-gradient(180deg,#F7B344,#E0941A)", color: "#1a1208", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
+                          ✓ 承認する
+                        </button>
+                        <button onClick={() => handleReject(p.id)} style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(255,159,170,0.08)", color: "var(--error)", border: "1px solid rgba(255,159,170,0.3)", fontSize: 18, cursor: "pointer" }}>
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         ) : (
           <>
             {loading ? (

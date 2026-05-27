@@ -3,15 +3,31 @@ export type Shop = {
   name: string;
 };
 
+export type Drink = {
+  id: number;
+  shop_id: number;
+  name: string;
+};
+
 export type Bottle = {
   id: number;
   shop_id: number;
+  customer_id: number | null;
   guest_name: string | null;
   drink_name: string | null;
   remaining_percent: number;
+  status: string;
   kept_at: string | null;
   expires_at: string | null;
   email: string | null;
+};
+
+export type PendingBottleItem = {
+  id: number;
+  drink_name: string | null;
+  remaining_percent: number;
+  display_name: string | null;
+  requested_at: string | null;
 };
 
 export type Customer = {

@@ -3,9 +3,10 @@ import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import BottleCard from "@/components/BottleCard";
 import Link from "next/link";
-import { getMyBottles, updateProfile, customerLogout, passkeyRegStart, passkeyRegFinish, getPasskeyStatus } from "@/lib/api";
+import { getMyBottles, updateProfile, customerLogout, passkeyRegStart, passkeyRegFinish, getPasskeyStatus, requestBottleKeep, listShops, listShopDrinks } from "@/lib/api";
 import { getCustomerToken, getCustomerData, saveCustomerSession, clearCustomerSession } from "@/lib/auth";
 import type { MyBottleItem } from "@/lib/api";
+import type { Shop, Drink } from "@/lib/types";
 
 type UiBottle = {
   id: string;
@@ -41,7 +42,7 @@ function toUiBottle(b: MyBottleItem): UiBottle {
   };
 }
 
-type Sheet = "profile" | null;
+type Sheet = "profile" | "request" | null;
 
 export default function Home() {
   const router = useRouter();
@@ -56,6 +57,13 @@ export default function Home() {
   const [passkeyDone, setPasskeyDone]         = useState(false);
   const [passkeyLoading, setPasskeyLoading]   = useState(false);
   const [passkeyRegistered, setPasskeyRegistered] = useState(false);
+  const [requestShopId, setRequestShopId]     = useState<number | null>(null);
+  const [requestDrinkId, setRequestDrinkId]   = useState<string>("");
+  const [requestRemaining, setRequestRemaining] = useState(80);
+  const [requesting, setRequesting]           = useState(false);
+  const [requestDone, setRequestDone]         = useState(false);
+  const [shops, setShops]                     = useState<Shop[]>([]);
+  const [shopDrinks, setShopDrinks]           = useState<Drink[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -76,6 +84,8 @@ export default function Home() {
     getPasskeyStatus(token)
       .then(data => setPasskeyRegistered(data.registered))
       .catch(() => {});
+
+    listShops().then(setShops).catch(() => {});
   }, [router]);
 
   const openSheet = (s: Sheet) => {
@@ -126,6 +136,43 @@ export default function Home() {
     setPasskeyLoading(false);
   };
 
+  const handleShopSelect = async (shopId: number) => {
+    setRequestShopId(shopId);
+    setRequestDrinkId("");
+    setShopDrinks([]);
+    if (shopId) {
+      const drinks = await listShopDrinks(shopId).catch(() => [] as Drink[]);
+      setShopDrinks(drinks);
+    }
+  };
+
+  const handleRequest = async () => {
+    const token = getCustomerToken();
+    if (!token || !requestShopId || !requestDrinkId) return;
+    setRequesting(true);
+    const drinkName = shopDrinks.find(d => String(d.id) === requestDrinkId)?.name ?? requestDrinkId;
+    try {
+      const res = await requestBottleKeep(token, {
+        shop_id: requestShopId,
+        drink_name: drinkName,
+        remaining_percent: requestRemaining,
+      });
+      if (!res.ok) throw new Error("申請に失敗しました");
+      setRequestDone(true);
+      setTimeout(() => {
+        setRequestDone(false);
+        setSheet(null);
+        setRequestShopId(null);
+        setRequestDrinkId("");
+        setRequestRemaining(80);
+        setShopDrinks([]);
+      }, 2000);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "申請に失敗しました");
+    }
+    setRequesting(false);
+  };
+
   const handleLogout = async () => {
     const token = getCustomerToken();
     if (token) await customerLogout(token).catch(() => {});
@@ -147,6 +194,84 @@ export default function Home() {
     <main style={{ minHeight: "100vh", background: "var(--bg)", paddingBottom: 40 }}>
 
       {sheet && <div onClick={() => setSheet(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 100 }} />}
+
+      {/* ボトルキープ申請シート */}
+      <div style={{
+        position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 101,
+        background: "var(--bg-elev)", borderTop: "1px solid var(--line-2)",
+        borderRadius: "24px 24px 0 0", padding: "0 0 40px",
+        transform: sheet === "request" ? "translateY(0)" : "translateY(100%)",
+        transition: "transform 0.35s cubic-bezier(0.32,0.72,0,1)",
+      }}>
+        <div style={{ display: "flex", justifyContent: "center", padding: "12px 0 0" }}>
+          <div style={{ width: 40, height: 4, borderRadius: 99, background: "var(--line-2)" }} />
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 24px 20px" }}>
+          <h2 className="serif" style={{ fontSize: 22 }}>ボトルキープ申請</h2>
+          <button onClick={() => setSheet(null)} style={{ background: "none", border: "none", color: "var(--muted)", fontSize: 20, cursor: "pointer" }}>✕</button>
+        </div>
+        <div style={{ padding: "0 24px", display: "flex", flexDirection: "column", gap: 20 }}>
+          <div>
+            <label style={labelStyle}>お店 *</label>
+            <select
+              value={requestShopId ?? ""}
+              onChange={e => handleShopSelect(parseInt(e.target.value))}
+              style={{ ...inputStyle, appearance: "none" }}
+            >
+              <option value="">お店を選んでください</option>
+              {shops.map(s => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label style={labelStyle}>お酒 *</label>
+            <select
+              value={requestDrinkId}
+              onChange={e => setRequestDrinkId(e.target.value)}
+              disabled={!requestShopId || shopDrinks.length === 0}
+              style={{ ...inputStyle, appearance: "none", opacity: (!requestShopId || shopDrinks.length === 0) ? 0.5 : 1 }}
+            >
+              <option value="">
+                {!requestShopId ? "先にお店を選んでください" : shopDrinks.length === 0 ? "このお店にお酒が登録されていません" : "お酒を選んでください"}
+              </option>
+              {shopDrinks.map(d => (
+                <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <label style={{ ...labelStyle, marginBottom: 0 }}>残量</label>
+              <span style={{ fontSize: 20, fontWeight: 700, color: "var(--cream)" }}>{requestRemaining}%</span>
+            </div>
+            <input
+              type="range" min={0} max={100} step={10}
+              value={requestRemaining}
+              onChange={e => setRequestRemaining(parseInt(e.target.value))}
+              style={{ width: "100%", accentColor: "var(--gold)" }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+              <span>0%</span><span>50%</span><span>100%</span>
+            </div>
+          </div>
+          <button
+            onClick={handleRequest}
+            disabled={!requestShopId || !requestDrinkId || requesting || requestDone}
+            style={{
+              width: "100%", height: 56, borderRadius: 14, border: "none", fontSize: 16, fontWeight: 700, cursor: "pointer",
+              background: requestDone ? "var(--success)" : "linear-gradient(180deg,#F7B344,#E0941A)",
+              color: requestDone ? "#0a1a0f" : "#1a1208",
+              opacity: (!requestShopId || !requestDrinkId || requesting) ? 0.6 : 1,
+            }}
+          >
+            {requestDone ? "✓ 申請しました！お店の承認をお待ちください" : requesting ? "送信中…" : "ボトルキープを申請する"}
+          </button>
+          <p style={{ fontSize: 12, color: "var(--muted)", textAlign: "center", marginTop: -8 }}>
+            お会計時にスタッフが承認するとマイボトルに表示されます
+          </p>
+        </div>
+      </div>
 
       {/* プロフィールボトムシート */}
       <div style={{
@@ -257,6 +382,12 @@ export default function Home() {
           <p className="eyebrow">あなたのボトル</p>
           <span style={{ fontSize: 11, color: "var(--muted)" }}>{bottles.length}本</span>
         </div>
+        <button
+          onClick={() => { setRequestShopId(null); setRequestDrinkId(""); setRequestRemaining(80); setShopDrinks([]); setSheet("request"); }}
+          style={{ width: "100%", height: 52, borderRadius: 14, background: "rgba(245,166,35,0.08)", border: "1px solid rgba(245,166,35,0.3)", color: "var(--gold)", fontSize: 15, fontWeight: 600, cursor: "pointer", marginBottom: 16 }}
+        >
+          🍾 ボトルキープを申請する
+        </button>
         {bottles.length === 0 ? (
           <div style={{ textAlign: "center", padding: "40px 0", color: "var(--muted)", fontSize: 14 }}>
             まだボトルがありません
