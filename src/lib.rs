@@ -772,37 +772,48 @@ pub struct PasskeyRegStartResponse {
 
 pub async fn handler_passkey_reg_start(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<PasskeyRegStartRequest>,
 ) -> ApiResult<PasskeyRegStartResponse> {
     use webauthn_rs::prelude::Uuid as WUuid;
+
+    // ログイン済みなら、その顧客にのみパスキーを追加する（emailパラメータは無視）。
+    // これにより、メールアドレスを知っているだけで他人のアカウントに
+    // パスキーを紐づける乗っ取りを防ぐ。
+    let authed = get_authenticated_customer(&state.pool, &headers).await.ok();
 
     let email_norm = body.email.as_deref()
         .map(|e| e.trim().to_lowercase())
         .filter(|e| !e.is_empty());
 
-    let existing = if let Some(ref e) = email_norm {
-        sqlx::query_as::<_, Customer>(
-            "SELECT id, uuid, email, display_name FROM customers WHERE email = ?"
-        )
-        .bind(e).fetch_optional(&state.pool).await.map_err(ApiError::from)?
+    let customer = if let Some(c) = authed {
+        // 認証済み：自分のアカウントに追加
+        c
     } else {
-        None
-    };
-
-    let customer = match existing {
-        Some(c) => c,
-        None => {
-            let new_uuid = uuid::Uuid::new_v4().to_string();
-            sqlx::query(
-                "INSERT INTO customers (uuid, email, display_name) VALUES (?, ?, ?)"
+        // 未認証：既存メールへの追加はメール所有権が未証明のため拒否し、新規のみ許可する
+        if let Some(ref e) = email_norm {
+            let existing = sqlx::query_as::<_, Customer>(
+                "SELECT id, uuid, email, display_name FROM customers WHERE email = ?"
             )
-            .bind(&new_uuid).bind(&email_norm).bind(&body.display_name)
-            .execute(&state.pool).await.map_err(ApiError::from)?;
-            sqlx::query_as::<_, Customer>(
-                "SELECT id, uuid, email, display_name FROM customers WHERE uuid = ?"
-            )
-            .bind(&new_uuid).fetch_one(&state.pool).await.map_err(ApiError::from)?
+            .bind(e).fetch_optional(&state.pool).await.map_err(ApiError::from)?;
+            if existing.is_some() {
+                return Err(ApiError::Unauthorized(
+                    "このメールアドレスは登録済みです。先にログインしてからパスキーを追加してください".into()
+                ));
+            }
         }
+
+        // 新規顧客を作成
+        let new_uuid = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO customers (uuid, email, display_name) VALUES (?, ?, ?)"
+        )
+        .bind(&new_uuid).bind(&email_norm).bind(&body.display_name)
+        .execute(&state.pool).await.map_err(ApiError::from)?;
+        sqlx::query_as::<_, Customer>(
+            "SELECT id, uuid, email, display_name FROM customers WHERE uuid = ?"
+        )
+        .bind(&new_uuid).fetch_one(&state.pool).await.map_err(ApiError::from)?
     };
 
     let user_uuid = WUuid::parse_str(&customer.uuid)
