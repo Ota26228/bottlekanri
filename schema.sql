@@ -90,3 +90,12 @@ CREATE TABLE IF NOT EXISTS staff_magic_links (
     expires_at DATETIME NOT NULL,
     used       INTEGER DEFAULT 0
 );
+
+-- 期限通知の送信履歴。(bottle_id, days_remaining) で一意にし、
+-- 同じ節目の通知が複数回（ジョブが連日窓に入る等で）送られるのを防ぐ。
+CREATE TABLE IF NOT EXISTS sent_notifications (
+    bottle_id      INTEGER NOT NULL,
+    days_remaining INTEGER NOT NULL,
+    sent_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (bottle_id, days_remaining)
+);

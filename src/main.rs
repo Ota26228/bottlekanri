@@ -110,14 +110,19 @@ async fn main() {
         "SELECT COUNT(*) FROM pragma_table_info('bottles') WHERE name='nfc_uid'"
     ).fetch_one(&pool).await.unwrap_or(0);
     if has_nfc > 0 {
+        // 現行スキーマと同じカラム構成で作る（customer_id / status / last_extended_at を欠落させない）。
+        // 直前のカラム追加マイグレーションで付いたカラムを取り込むため、存在しない列は COALESCE/既定値で補う。
         sqlx::query("CREATE TABLE IF NOT EXISTS bottles_v2 (
             id INTEGER PRIMARY KEY AUTOINCREMENT, shop_id INTEGER NOT NULL,
-            guest_name TEXT, drink_name TEXT, remaining_percent INTEGER DEFAULT 100,
-            kept_at DATETIME, expires_at DATETIME, email TEXT,
-            FOREIGN KEY (shop_id) REFERENCES shops(id)
+            customer_id INTEGER, guest_name TEXT, drink_name TEXT,
+            remaining_percent INTEGER DEFAULT 100, status TEXT DEFAULT 'active',
+            kept_at DATETIME, expires_at DATETIME, last_extended_at DATETIME, email TEXT,
+            FOREIGN KEY (shop_id) REFERENCES shops(id),
+            FOREIGN KEY (customer_id) REFERENCES customers(id)
         )").execute(&pool).await.expect("bottles_v2 作成失敗");
-        sqlx::query("INSERT INTO bottles_v2 (id,shop_id,guest_name,drink_name,remaining_percent,kept_at,expires_at,email)
-            SELECT id,shop_id,guest_name,drink_name,remaining_percent,kept_at,expires_at,email FROM bottles")
+        sqlx::query("INSERT INTO bottles_v2
+            (id,shop_id,customer_id,guest_name,drink_name,remaining_percent,status,kept_at,expires_at,last_extended_at,email)
+            SELECT id,shop_id,customer_id,guest_name,drink_name,remaining_percent,status,kept_at,expires_at,last_extended_at,email FROM bottles")
             .execute(&pool).await.expect("データ移行失敗");
         sqlx::query("DROP TABLE bottles").execute(&pool).await.expect("旧テーブル削除失敗");
         sqlx::query("ALTER TABLE bottles_v2 RENAME TO bottles").execute(&pool).await.expect("リネーム失敗");
@@ -162,7 +167,6 @@ async fn main() {
         pool,
         webauthn:                   Arc::new(webauthn),
         pending_regs:               Arc::new(Mutex::new(HashMap::new())),
-        pending_auths:              Arc::new(Mutex::new(HashMap::new())),
         pending_discoverable_auths: Arc::new(Mutex::new(HashMap::new())),
         staff_pending_regs:         Arc::new(Mutex::new(HashMap::new())),
         staff_pending_auths:        Arc::new(Mutex::new(HashMap::new())),

@@ -18,7 +18,6 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub webauthn: Arc<Webauthn>,
     pub pending_regs:               Arc<Mutex<HashMap<String, PasskeyRegistration>>>,
-    pub pending_auths:              Arc<Mutex<HashMap<String, PasskeyAuthentication>>>,
     pub pending_discoverable_auths: Arc<Mutex<HashMap<String, PasskeyAuthentication>>>,
     pub staff_pending_regs:         Arc<Mutex<HashMap<String, PasskeyRegistration>>>,
     pub staff_pending_auths:        Arc<Mutex<HashMap<String, PasskeyAuthentication>>>,
@@ -450,12 +449,15 @@ pub async fn handler_register_shop(
     headers: HeaderMap,
     Json(body): Json<RegisterShopRequest>,
 ) -> ApiResult<Shop> {
-    if let Ok(secret) = std::env::var("ADMIN_SECRET") {
-        let provided = extract_bearer(&headers)
-            .ok_or_else(|| ApiError::Unauthorized("管理者認証が必要です".into()))?;
-        if provided != secret {
-            return Err(ApiError::Unauthorized("管理者認証が無効です".into()));
-        }
+    // default-deny: ADMIN_SECRET 未設定なら店舗登録を無効化する。
+    // 設定し忘れて本番起動した場合に無認証で開放されるのを防ぐ。
+    let secret = std::env::var("ADMIN_SECRET").map_err(|_| {
+        ApiError::Unauthorized("店舗登録は管理者のみ可能です（ADMIN_SECRET 未設定）".into())
+    })?;
+    let provided = extract_bearer(&headers)
+        .ok_or_else(|| ApiError::Unauthorized("管理者認証が必要です".into()))?;
+    if provided != secret {
+        return Err(ApiError::Unauthorized("管理者認証が無効です".into()));
     }
 
     if body.name.trim().is_empty() {
@@ -1656,6 +1658,11 @@ pub async fn handler_get_my_bottles(
 ) -> ApiResult<Vec<MyBottleItem>> {
     let customer = get_authenticated_customer(&state.pool, &headers).await?;
 
+    // メール一致のボトルを先に紐づけてから取得する（初回リクエストでも反映される）
+    if let Some(ref email) = customer.email {
+        link_bottles_by_email(&state.pool, customer.id, email).await;
+    }
+
     let items = sqlx::query_as::<_, MyBottleItem>(
         "SELECT b.id, s.name as shop_name, b.drink_name,
                 b.remaining_percent, b.status, b.kept_at, b.expires_at, b.last_extended_at
@@ -1679,11 +1686,6 @@ pub async fn handler_get_my_bottles(
     let items: Vec<MyBottleItem> = items.into_iter()
         .filter(|b| b.expires_at.map_or(true, |exp| exp > now))
         .collect();
-
-    // メール一致のボトルを即時紐づけ
-    if let Some(ref email) = customer.email {
-        link_bottles_by_email(&state.pool, customer.id, email).await;
-    }
 
     Ok(Json(items))
 }
@@ -1776,6 +1778,7 @@ pub async fn handler_analyze_bottle_image(
 
 #[derive(sqlx::FromRow)]
 struct ExpiringBottle {
+    id:             i32,
     guest_name:     Option<String>,
     drink_name:     Option<String>,
     email:          String,
@@ -1822,7 +1825,7 @@ async fn send_expiry_email(to_email: &str, shop_name: &str, body: &str) -> Resul
 
 async fn notify_expiring_bottles(pool: &SqlitePool) {
     let bottles = match sqlx::query_as::<_, ExpiringBottle>(
-        "SELECT b.guest_name, b.drink_name, b.email, b.expires_at, s.name as shop_name,
+        "SELECT b.id, b.guest_name, b.drink_name, b.email, b.expires_at, s.name as shop_name,
                 CASE
                     WHEN datetime(b.expires_at) BETWEEN datetime('now', '+29 days') AND datetime('now', '+30 days') THEN 30
                     WHEN datetime(b.expires_at) BETWEEN datetime('now', '+6 days')  AND datetime('now', '+7 days')  THEN 7
@@ -1859,6 +1862,23 @@ async fn notify_expiring_bottles(pool: &SqlitePool) {
             _  => continue,
         };
 
+        // 送信履歴に記録。既に同じ節目で送信済みなら rows_affected==0 でスキップ。
+        // INSERT OR IGNORE で「記録できた時だけ送る」ことで重複送信を防ぐ。
+        let inserted = match sqlx::query(
+            "INSERT OR IGNORE INTO sent_notifications (bottle_id, days_remaining) VALUES (?, ?)"
+        )
+        .bind(bottle.id).bind(bottle.days_remaining)
+        .execute(pool).await {
+            Ok(r)  => r.rows_affected() > 0,
+            Err(e) => {
+                tracing::error!("通知履歴の記録失敗 (bottle={}): {}", bottle.id, e);
+                continue;
+            }
+        };
+        if !inserted {
+            continue;
+        }
+
         let body = format!(
             "{}様\n\n{}の「{}」のボトルキープ期限について\n\n{}\n\n期限: {}\n\nご来店お待ちしております。",
             bottle.guest_name.as_deref().unwrap_or("お客様"),
@@ -1870,6 +1890,12 @@ async fn notify_expiring_bottles(pool: &SqlitePool) {
 
         if let Err(e) = send_expiry_email(&bottle.email, &bottle.shop_name, &body).await {
             tracing::error!("通知メール送信失敗 to {}: {}", bottle.email, e);
+            // 送信失敗時は履歴を取り消し、次回ジョブで再送できるようにする
+            let _ = sqlx::query(
+                "DELETE FROM sent_notifications WHERE bottle_id = ? AND days_remaining = ?"
+            )
+            .bind(bottle.id).bind(bottle.days_remaining)
+            .execute(pool).await;
         } else {
             tracing::info!("通知メール送信完了: {} ({}日前)", bottle.email, bottle.days_remaining);
         }
