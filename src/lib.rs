@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
-use webauthn_rs::prelude::{Webauthn, PasskeyRegistration, DiscoverableAuthentication};
+use webauthn_rs::prelude::{Webauthn, PasskeyRegistration, PasskeyAuthentication};
 
 // ─── 共有状態 ──────────────────────────────────────────────────
 
@@ -18,9 +18,9 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub webauthn: Arc<Webauthn>,
     pub pending_regs:               Arc<Mutex<HashMap<String, PasskeyRegistration>>>,
-    pub pending_discoverable_auths: Arc<Mutex<HashMap<String, DiscoverableAuthentication>>>,
+    pub pending_discoverable_auths: Arc<Mutex<HashMap<String, PasskeyAuthentication>>>,
     pub staff_pending_regs:         Arc<Mutex<HashMap<String, PasskeyRegistration>>>,
-    pub staff_pending_discoverable_auths: Arc<Mutex<HashMap<String, DiscoverableAuthentication>>>,
+    pub staff_pending_auths:        Arc<Mutex<HashMap<String, PasskeyAuthentication>>>,
 }
 
 // ─── エラー型 ──────────────────────────────────────────────────
@@ -888,19 +888,22 @@ pub struct PasskeyLoginStartResponse {
 pub async fn handler_passkey_login_start(
     State(state): State<AppState>,
 ) -> ApiResult<PasskeyLoginStartResponse> {
-    // discoverable（resident key）認証。allowCredentials を開示しないため
-    // 全クレデンシャルIDの列挙を防ぎ、件数が増えてもスケールする。
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM passkey_credentials")
-        .fetch_one(&state.pool).await.map_err(ApiError::from)?;
-    if count == 0 {
+    use webauthn_rs::prelude::Passkey;
+
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT public_key FROM passkey_credentials")
+        .fetch_all(&state.pool).await.map_err(ApiError::from)?;
+
+    let passkeys: Vec<Passkey> = rows.iter()
+        .filter_map(|(json,)| serde_json::from_str(json).ok())
+        .collect();
+
+    if passkeys.is_empty() {
         return Err(ApiError::BadRequest("登録済みのパスキーがありません".into()));
     }
 
-    let (mut rcr, auth_state) = state.webauthn
-        .start_discoverable_authentication()
+    let (rcr, auth_state) = state.webauthn
+        .start_passkey_authentication(&passkeys)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    // conditional mediation（オートフィルUI）を外し、従来のモーダル方式を維持する
-    rcr.mediation = None;
 
     let session_id = uuid::Uuid::new_v4().to_string();
     state.pending_discoverable_auths.lock().unwrap()
@@ -923,7 +926,7 @@ pub async fn handler_passkey_login_finish(
     State(state): State<AppState>,
     Json(body): Json<PasskeyLoginFinishRequest>,
 ) -> ApiResult<AuthResponse> {
-    use webauthn_rs::prelude::{PublicKeyCredential, Passkey, DiscoverableKey};
+    use webauthn_rs::prelude::{PublicKeyCredential, Passkey};
 
     let auth_state = state.pending_discoverable_auths.lock().unwrap()
         .remove(&body.session_id)
@@ -932,32 +935,32 @@ pub async fn handler_passkey_login_finish(
     let auth_resp: PublicKeyCredential = serde_json::from_value(body.credential)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
-    // userHandle から対象ユーザーを特定し、その人のパスキーだけを照合に使う
-    let (user_uuid, _cred_id) = state.webauthn
-        .identify_discoverable_authentication(&auth_resp)
+    let auth_result = state.webauthn
+        .finish_passkey_authentication(&auth_resp, &auth_state)
         .map_err(|_| ApiError::Unauthorized("パスキー認証に失敗しました".into()))?;
 
-    let customer = sqlx::query_as::<_, Customer>(
-        "SELECT id, uuid, email, display_name FROM customers WHERE uuid = ?"
-    )
-    .bind(user_uuid.to_string())
-    .fetch_optional(&state.pool).await.map_err(ApiError::from)?
-    .ok_or_else(|| ApiError::Unauthorized("顧客が見つかりません".into()))?;
+    let used_cred_id = auth_result.cred_id();
 
-    let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT public_key FROM passkey_credentials WHERE customer_id = ?"
+    let rows: Vec<(i32, String)> = sqlx::query_as(
+        "SELECT customer_id, public_key FROM passkey_credentials"
     )
-    .bind(customer.id)
     .fetch_all(&state.pool).await.map_err(ApiError::from)?;
 
-    let dkeys: Vec<DiscoverableKey> = rows.iter()
-        .filter_map(|(json,)| serde_json::from_str::<Passkey>(json).ok())
-        .map(|pk| DiscoverableKey::from(&pk))
-        .collect();
+    let customer_id = rows.iter()
+        .find_map(|(cid, json)| {
+            serde_json::from_str::<Passkey>(json).ok()
+                .filter(|pk| pk.cred_id() == used_cred_id)
+                .map(|_| *cid)
+        })
+        .ok_or_else(|| ApiError::Unauthorized("顧客が見つかりません".into()))?;
 
-    state.webauthn
-        .finish_discoverable_authentication(&auth_resp, auth_state, &dkeys)
-        .map_err(|_| ApiError::Unauthorized("パスキー認証に失敗しました".into()))?;
+    let customer = sqlx::query_as::<_, Customer>(
+        "SELECT id, uuid, email, display_name FROM customers WHERE id = ?"
+    )
+    .bind(customer_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::from)?;
 
     if let Some(ref email) = customer.email {
         link_bottles_by_email(&state.pool, customer.id, email).await;
@@ -1204,19 +1207,25 @@ pub async fn handler_staff_passkey_reg_finish(
 pub async fn handler_staff_passkey_login_start(
     State(state): State<AppState>,
 ) -> ApiResult<PasskeyLoginStartResponse> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM staff_passkeys")
-        .fetch_one(&state.pool).await.map_err(ApiError::from)?;
-    if count == 0 {
+    use webauthn_rs::prelude::Passkey;
+
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT public_key FROM staff_passkeys")
+        .fetch_all(&state.pool).await.map_err(ApiError::from)?;
+
+    let passkeys: Vec<Passkey> = rows.iter()
+        .filter_map(|(json,)| serde_json::from_str(json).ok())
+        .collect();
+
+    if passkeys.is_empty() {
         return Err(ApiError::BadRequest("登録済みのパスキーがありません".into()));
     }
 
-    let (mut rcr, auth_state) = state.webauthn
-        .start_discoverable_authentication()
+    let (rcr, auth_state) = state.webauthn
+        .start_passkey_authentication(&passkeys)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    rcr.mediation = None;
 
     let session_id = uuid::Uuid::new_v4().to_string();
-    state.staff_pending_discoverable_auths.lock().unwrap()
+    state.staff_pending_auths.lock().unwrap()
         .insert(session_id.clone(), auth_state);
 
     let challenge_json = serde_json::to_string(&rcr)
@@ -1230,39 +1239,36 @@ pub async fn handler_staff_passkey_login_finish(
     State(state): State<AppState>,
     Json(body): Json<PasskeyLoginFinishRequest>,
 ) -> ApiResult<StaffAuthResponse> {
-    use webauthn_rs::prelude::{PublicKeyCredential, Passkey, DiscoverableKey};
+    use webauthn_rs::prelude::{PublicKeyCredential, Passkey};
 
-    let auth_state = state.staff_pending_discoverable_auths.lock().unwrap()
+    let auth_state = state.staff_pending_auths.lock().unwrap()
         .remove(&body.session_id)
         .ok_or_else(|| ApiError::BadRequest("認証セッションが見つかりません".into()))?;
 
     let auth_resp: PublicKeyCredential = serde_json::from_value(body.credential)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
-    // 登録時に user_uuid = from_u128(shop_id) としているので、逆変換で shop_id を得る
-    let (user_uuid, _cred_id) = state.webauthn
-        .identify_discoverable_authentication(&auth_resp)
+    let auth_result = state.webauthn
+        .finish_passkey_authentication(&auth_resp, &auth_state)
         .map_err(|_| ApiError::Unauthorized("パスキー認証に失敗しました".into()))?;
-    let shop_id = user_uuid.as_u128() as i32;
 
-    let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT public_key FROM staff_passkeys WHERE shop_id = ?"
+    let used_cred_id = auth_result.cred_id();
+
+    let rows: Vec<(i32, String)> = sqlx::query_as(
+        "SELECT shop_id, public_key FROM staff_passkeys"
     )
-    .bind(shop_id)
     .fetch_all(&state.pool).await.map_err(ApiError::from)?;
 
-    let dkeys: Vec<DiscoverableKey> = rows.iter()
-        .filter_map(|(json,)| serde_json::from_str::<Passkey>(json).ok())
-        .map(|pk| DiscoverableKey::from(&pk))
-        .collect();
-
-    state.webauthn
-        .finish_discoverable_authentication(&auth_resp, auth_state, &dkeys)
-        .map_err(|_| ApiError::Unauthorized("パスキー認証に失敗しました".into()))?;
+    let shop_id = rows.iter()
+        .find_map(|(sid, json)| {
+            serde_json::from_str::<Passkey>(json).ok()
+                .filter(|pk| pk.cred_id() == used_cred_id)
+                .map(|_| *sid)
+        })
+        .ok_or_else(|| ApiError::Unauthorized("店舗が見つかりません".into()))?;
 
     let shop_name: String = sqlx::query_scalar("SELECT name FROM shops WHERE id = ?")
-        .bind(shop_id).fetch_optional(&state.pool).await.map_err(ApiError::from)?
-        .ok_or_else(|| ApiError::Unauthorized("店舗が見つかりません".into()))?;
+        .bind(shop_id).fetch_one(&state.pool).await.map_err(ApiError::from)?;
 
     let shop  = Shop { id: shop_id, name: shop_name };
     let token = create_staff_session(&state.pool, shop_id).await?;

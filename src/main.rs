@@ -169,7 +169,7 @@ async fn main() {
         pending_regs:               Arc::new(Mutex::new(HashMap::new())),
         pending_discoverable_auths: Arc::new(Mutex::new(HashMap::new())),
         staff_pending_regs:         Arc::new(Mutex::new(HashMap::new())),
-        staff_pending_discoverable_auths: Arc::new(Mutex::new(HashMap::new())),
+        staff_pending_auths:        Arc::new(Mutex::new(HashMap::new())),
     };
 
     // ─── CORS ────────────────────────────────────────────────
