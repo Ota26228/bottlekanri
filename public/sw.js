@@ -1,4 +1,4 @@
-const CACHE = "bottlekeep-v1";
+const CACHE = "keping-v1";
 const OFFLINE_URLS = ["/", "/auth"];
 
 self.addEventListener("install", (e) => {

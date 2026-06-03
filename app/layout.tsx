@@ -15,13 +15,13 @@ const sans = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "BottleKeep",
-  description: "あなたのセラー、どこでも。",
+  title: "Keping!",
+  description: "バーとお客さんをつなぐボトルキープ管理アプリ",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "BottleKeep",
+    title: "Keping!",
   },
   other: {
     "mobile-web-app-capable": "yes",

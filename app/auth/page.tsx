@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import KepingLogo from "@/components/KepingLogo";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -86,8 +87,10 @@ export default function AuthPage() {
             <path d="M9 2h6v5c0 1 .5 2 1.5 3 2 2 3 4 3 7v4a2 2 0 0 1-2 2H6.5a2 2 0 0 1-2-2v-4c0-3 1-5 3-7C8.5 9 9 8 9 7z"/>
           </svg>
         </div>
-        <h1 className="serif" style={{ fontSize: 36, marginBottom: 4 }}>Bottlekeep</h1>
-        <p className="eyebrow" style={{ letterSpacing: "0.3em" }}>YOUR CELLAR, ANYWHERE</p>
+        <h1 style={{ fontSize: 36, marginBottom: 4, display: "flex", justifyContent: "center" }}>
+          <KepingLogo size={36} color="var(--cream)" />
+        </h1>
+        <p className="eyebrow" style={{ letterSpacing: "0.3em" }}>YOUR BAR, CONNECTED</p>
       </div>
 
       {/* エラー */}
@@ -165,9 +168,6 @@ export default function AuthPage() {
         </div>
       </div>
 
-      <div style={{ marginTop: 24, textAlign: "center" }}>
-        <Link href="/" style={{ color: "var(--gold)", fontSize: 14, textDecoration: "none" }}>← ホームに戻る</Link>
-      </div>
     </main>
   );
 }

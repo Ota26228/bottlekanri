@@ -91,9 +91,11 @@ export default function BottleCard({ bottle }: BottleCardProps) {
         <h3 className="serif" style={{ fontSize: 18, marginBottom: 2, color: "var(--cream)" }}>
           {liquor}
         </h3>
-        <p style={{ fontSize: 13, color: "var(--cream-dim)", marginBottom: 12 }}>
-          {customer} さま
-        </p>
+        {customer && customer !== "—" && (
+          <p style={{ fontSize: 13, color: "var(--cream-dim)", marginBottom: 12 }}>
+            {customer} さま
+          </p>
+        )}
 
         <div style={{ marginBottom: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>

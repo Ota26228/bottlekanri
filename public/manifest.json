@@ -1,7 +1,7 @@
 {
-  "name": "BottleKeep",
-  "short_name": "BottleKeep",
-  "description": "あなたのセラー、どこでも。",
+  "name": "Keping!",
+  "short_name": "Keping",
+  "description": "バーとお客さんをつなぐボトルキープ管理アプリ",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0D1117",

@@ -19,6 +19,7 @@ export type Bottle = {
   status: string;
   kept_at: string | null;
   expires_at: string | null;
+  last_extended_at: string | null;
   email: string | null;
 };
 
@@ -52,6 +53,7 @@ export type RegisterBottleInput = {
   drink_name: string;
   expires_days?: number;
   email?: string;
+  remaining_percent?: number;
 };
 
 export type UpdateBottleInput = {
