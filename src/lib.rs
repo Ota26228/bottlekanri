@@ -1712,10 +1712,36 @@ pub async fn handler_analyze_bottle_image(
     headers: HeaderMap,
     Json(body): Json<AnalyzeImageRequest>,
 ) -> ApiResult<AnalyzeImageResponse> {
-    let _shop_id = get_authenticated_staff(&state.pool, &headers).await?;
+    let shop_id = get_authenticated_staff(&state.pool, &headers).await?;
 
     let api_key = std::env::var("ANTHROPIC_API_KEY")
         .map_err(|_| ApiError::Internal("ANTHROPIC_API_KEY が設定されていません".into()))?;
+
+    // この店に登録済みのお酒を候補リストとして取得。
+    // AI には必ずこの中から選ばせ、表記ゆれや未登録銘柄の混入を防ぐ。
+    let candidates: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT name FROM drinks WHERE shop_id = ? ORDER BY name"
+    )
+    .bind(shop_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    let prompt = if candidates.is_empty() {
+        "このボトルの画像を見て、以下のJSON形式のみで答えてください:\n{\"name\":\"商品名（ブランド名と年数など）\",\"remaining_percent\":残量の推定パーセント(0-100の整数)}\n商品名が不明な場合はnull、残量が判断できない場合は50にしてください。JSONのみ返してください。".to_string()
+    } else {
+        let list = serde_json::to_string(&candidates).unwrap_or_else(|_| "[]".to_string());
+        format!(
+            "このボトルの画像を見て、商品名と残量を判定してください。\n\
+             商品名は必ず次の候補リストの中から最も一致するものを1つ選び、その文字列を一字一句そのまま name に入れてください。\n\
+             候補のどれにも当てはまらない場合は name を null にしてください。リストにない名前を勝手に作らないでください。\n\
+             候補: {list}\n\
+             以下のJSON形式のみで答えてください:\n\
+             {{\"name\":\"候補の中の商品名 または null\",\"remaining_percent\":残量の推定パーセント(0-100の整数)}}\n\
+             残量が判断できない場合は50にしてください。JSONのみ返してください。",
+            list = list
+        )
+    };
 
     let request_body = serde_json::json!({
         "model": "claude-haiku-4-5-20251001",
@@ -1733,7 +1759,7 @@ pub async fn handler_analyze_bottle_image(
                 },
                 {
                     "type": "text",
-                    "text": "このボトルの画像を見て、以下のJSON形式のみで答えてください:\n{\"name\":\"商品名（ブランド名と年数など）\",\"remaining_percent\":残量の推定パーセント(0-100の整数)}\n商品名が不明な場合はnull、残量が判断できない場合は50にしてください。JSONのみ返してください。"
+                    "text": prompt
                 }
             ]
         }]
@@ -1766,8 +1792,14 @@ pub async fn handler_analyze_bottle_image(
     let parsed: serde_json::Value = serde_json::from_str(text)
         .map_err(|e| ApiError::Internal(format!("パース失敗: {} / レスポンス: {}", e, text)))?;
 
+    // 候補リストがある場合は、AIの返した名前が必ずリスト内であることを保証する。
+    // 万一リスト外の名前が返ってきたら null に倒す（登録済みのお酒のみを許可）。
+    let name = parsed["name"].as_str().map(String::from).filter(|n| {
+        candidates.is_empty() || candidates.iter().any(|c| c == n)
+    });
+
     Ok(Json(AnalyzeImageResponse {
-        name:              parsed["name"].as_str().map(String::from),
+        name,
         remaining_percent: parsed["remaining_percent"].as_i64().map(|v| v.clamp(0, 100) as i32),
     }))
 }
