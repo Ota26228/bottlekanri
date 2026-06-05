@@ -1,0 +1,40 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:        #15171E;
+  --bg-elev:   #1F232D;
+  --bg-soft:   #292F3C;
+
+  --line:      #3F4656;
+  --line-2:    #5A6377;
+
+  --gold:      #DDB66F;
+  --gold-dim:  #A9823F;
+  --gold-soft: #332717;
+
+  --cream:     #F2F0EA;
+  --cream-dim: #CDC7B8;
+  --muted:     #A69F91;
+
+  --success:   #75D6A3;
+  --error:     #F18B7E;
+}
+
+html, body {
+  font-family: 'Plus Jakarta Sans', -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--cream);
+  -webkit-font-smoothing: antialiased;
+}
+
+.serif { font-family: 'DM Serif Display', Georgia, serif; }
+
+.eyebrow {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.dim { color: var(--cream-dim); }
