@@ -39,8 +39,6 @@ npm run dev            # http://localhost:3000
 
 ## ドキュメント
 
-- [backend/API.md](./backend/API.md) — API 概要
-- [backend/openapi.yaml](./backend/openapi.yaml) — OpenAPI 定義
 - [backend/schema.sql](./backend/schema.sql) — DB スキーマ
 
 ## ライセンス
